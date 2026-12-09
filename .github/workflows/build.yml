@@ -8,6 +8,10 @@ on:
       ref:
         description: "Source tag (e.g. v1.1.3)"
         required: true
+      tag:
+        description: "Release tag to attach to (empty = same as the source tag)"
+        required: false
+        default: ""
       mac_only:
         description: "Build only macOS (add the Mac installer to an existing release)"
         type: boolean
@@ -97,7 +101,7 @@ jobs:
       - name: Attach to the release
         run: |
           ls -la dist
-          tag="${{ inputs.ref }}"
+          tag="${{ inputs.tag || inputs.ref }}"
           if gh release view "$tag" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             gh release upload "$tag" dist/* -R "$GITHUB_REPOSITORY" --clobber
           else
