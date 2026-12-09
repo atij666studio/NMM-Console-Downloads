@@ -1,0 +1,105 @@
+# Builds NMM Console from its private source repo (read-only deploy key) and
+# attaches the files to the release in this repo. Run: Actions > build > Run workflow.
+name: build
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Source tag (e.g. v1.1.3)"
+        required: true
+      mac_only:
+        description: "Build only macOS (add the Mac installer to an existing release)"
+        type: boolean
+        default: false
+      release:
+        description: "Attach the files to the release for this tag"
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.mac_only && '[{"os":"macos-latest","name":"macOS"}]' || '[{"os":"windows-latest","name":"Windows"},{"os":"macos-latest","name":"macOS"},{"os":"ubuntu-22.04","name":"Linux"}]') }}
+    runs-on: ${{ matrix.os }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: atij666studio/NMM-Console
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+
+      - name: ASIO SDK (Windows standalone)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          try {
+            Invoke-WebRequest "https://www.steinberg.net/asiosdk" -OutFile asiosdk.zip -MaximumRedirection 10
+            Expand-Archive asiosdk.zip -DestinationPath asiosdk
+            $h = Get-ChildItem asiosdk -Recurse -Filter iasiodrv.h | Select-Object -First 1
+            "ASIO_SDK_PATH=$($h.Directory.Parent.FullName)" | Out-File $env:GITHUB_ENV -Append
+          } catch { Write-Warning "ASIO SDK download failed - the standalone builds without ASIO" }
+
+      - name: Inno Setup
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+
+      - name: Build + test + installer (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: .\build.ps1 -NoInstall -Tests -Installer
+
+      - name: Build + test + installer (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          zsh ./build.sh --tests
+          zsh ./package-mac.sh
+
+      - name: Build + test + archive (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libasound2-dev libfreetype-dev libfontconfig1-dev libx11-dev \
+               libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev libcurl4-openssl-dev xvfb
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DNMM_BUILD_TESTS=ON -Wno-dev
+          cmake --build build -j"$(nproc)"
+          xvfb-run -a "$(find build -name NMMConsoleTests -type f -perm -u+x | head -1)"
+          bash ./package-linux.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NMMConsole-${{ matrix.name }}
+          path: |
+            Installer/Output/*.exe
+            Installer/Output/*.pkg
+            Installer/Output/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: inputs.release
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Attach to the release
+        run: |
+          ls -la dist
+          tag="${{ inputs.ref }}"
+          if gh release view "$tag" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release upload "$tag" dist/* -R "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$tag" dist/* -R "$GITHUB_REPOSITORY" --draft --title "NMM Console $tag" --notes "See the website for install steps."
+          fi
