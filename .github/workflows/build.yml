@@ -98,6 +98,21 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - uses: actions/checkout@v4
+        with:
+          repository: atij666studio/NMM-Console
+          ref: ${{ inputs.ref }}
+          ssh-key: ${{ secrets.SOURCE_DEPLOY_KEY }}
+          persist-credentials: false
+          path: src
+      - name: User manual (PDF)
+        run: |
+          tag="${{ inputs.tag || inputs.ref }}"; VER="${tag#v}"
+          pip install markdown
+          python3 src/tools/make_manual.py "src/docs/NMM-Console-Manual.md" --title "NMM Console User Manual" --pdf "$PWD/manual.pdf" --accent "#a8741a" --ink "#2d3439"
+          PDF=manual.pdf
+          mkdir -p dist
+          cp "$PDF" "dist/NMM-Console-${VER}-User-Manual.pdf"
       - name: Attach to the release
         run: |
           ls -la dist
